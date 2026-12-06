@@ -433,6 +433,185 @@ The `churned` column contains the actual test labels, while `churn_probability` 
 
 ## Part C — Segments, Spend Model and Revenue at Risk
 
+### 1. KMeans clustering
+
+KMeans clustering was performed on all 2,400 cleaned subscribers using three features:
+
+- tenure_months
+- hours_watched_per_week
+- monthly_recharge_inr
+
+The three features were standardized using StandardScaler before clustering.
+
+KMeans was evaluated for K values from 2 to 8, using n_init=10 and random_state=42. Inertia and silhouette scores were calculated.
+
+| K | Inertia | Silhouette |
+|---|---:|---:|
+| 2 | 3728.22 | 0.420 |
+| 3 | 2812.96 | 0.346 |
+| 4 | 2193.93 | 0.340 |
+| 5 | 1781.09 | 0.343 |
+| 6 | 1502.48 | 0.344 |
+| 7 | 1292.83 | 0.364 |
+| 8 | 1191.42 | 0.336 |
+
+K=2 produced the highest silhouette score, while K=8 produced the lowest inertia. Inertia naturally decreases as the number of clusters increases, so the lowest inertia alone does not determine the best K.
+
+K=4 was selected because it provided useful business interpretability and a practical balance between cluster separation and segmentation detail.
+
+The evaluation results are saved in `outputs/kmeans_evaluation.csv`.
+
+### 2. Segment profiles and business interpretation
+
+The final K=4 model produced the following profiles:
+
+| Segment ID | Segment Name | Subscribers | Mean Tenure (months) | Mean Weekly Viewing Hours | Mean Monthly Recharge (INR) | Churn Rate |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | Low-Engagement Value | 593 | 23.58 | 7.08 | 301.33 | 22.43% |
+| 1 | Loyal Mainstream | 543 | 34.16 | 22.24 | 559.73 | 13.44% |
+| 2 | Premium | 480 | 34.20 | 33.64 | 942.32 | 10.62% |
+| 3 | At-Risk | 784 | 6.32 | 14.85 | 513.51 | 32.78% |
+
+Business interpretation:
+
+- **Low-Engagement Value:** Subscribers with low viewing hours and lower monthly recharge. Targeted content recommendations and engagement campaigns may improve usage.
+- **Loyal Mainstream:** Longer-tenure subscribers with moderate viewing and recharge. Maintain service quality and encourage suitable add-on adoption.
+- **Premium:** High viewing hours, high recharge value and relatively low churn. Prioritize premium service experience and loyalty benefits.
+- **At-Risk:** Shorter-tenure subscribers with the highest churn rate. Prioritize onboarding, support follow-up and targeted retention offers.
+
+Cluster IDs are arbitrary KMeans labels and do not represent a ranking.
+
+Churn labels were used only to describe the resulting segments, not as clustering input.
+
+The segment assignments for all 2,400 subscribers are saved in `outputs/segments.csv`, with columns `subscriber_id`, `segment_id` and `segment_name`.
+
+### 3. New subscriber assignment
+
+A hypothetical new subscriber was evaluated using:
+
+- Tenure: 4 months
+- Weekly viewing: 15 hours
+- Monthly recharge: INR 520
+
+The subscriber's features were standardized using the fitted KMeans scaler. Euclidean distances to the four cluster centroids were calculated.
+
+| Segment | Distance |
+|---|---:|
+| Low-Engagement Value | 1.7083 |
+| Loyal Mainstream | 2.0937 |
+| Premium | 3.1170 |
+| At-Risk | 0.1529 |
+
+The nearest centroid was At-Risk (cluster 3). The result was verified against the KMeans predict method, which also assigned cluster 3.
+
+### 4. Viewing-feature correlation analysis
+
+A correlation matrix was calculated for:
+
+- hours_watched_per_week
+- hd_hours_per_week
+- sports_hours_per_week
+- channels_watched
+
+The following five pairs had absolute correlation greater than 0.9:
+
+| Feature Pair | Correlation |
+|---|---:|
+| hours_watched_per_week and hd_hours_per_week | 0.979 |
+| hours_watched_per_week and sports_hours_per_week | 0.947 |
+| hours_watched_per_week and channels_watched | 0.938 |
+| hd_hours_per_week and sports_hours_per_week | 0.927 |
+| hd_hours_per_week and channels_watched | 0.921 |
+
+The high correlations indicate multicollinearity among viewing-related variables.
+
+### 5. Next-cycle recharge prediction
+
+Only subscribers with `churned = 0` were used to train the spend prediction models.
+
+The target variable was `next_cycle_recharge_inr`.
+
+Seven input features were used:
+
+- monthly_recharge_inr
+- tenure_months
+- hours_watched_per_week
+- hd_hours_per_week
+- sports_hours_per_week
+- channels_watched
+- support_calls_90d
+
+The data was split using test_size=0.2 and random_state=42:
+
+- Training rows: 1,508
+- Testing rows: 378
+
+StandardScaler was used in pipelines for Linear Regression, Ridge and Lasso.
+
+Ridge and Lasso were tuned using five-fold cross-validation with the alpha values 0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30 and 100.
+
+Model results:
+
+| Model | Best Alpha | CV R² | Test R² | Test MAE | Test RMSE |
+|---|---:|---:|---:|---:|---:|
+| Linear Regression | — | — | 0.993 | 20.1567 | 24.7015 |
+| Ridge | 0.01 | 0.99411 | 0.993 | 20.1564 | 24.7010 |
+| Lasso | 0.1 | 0.99412 | 0.99303 | 20.1135 | 24.6488 |
+
+Lasso reduced the following coefficients to exactly zero:
+
+- tenure_months
+- hours_watched_per_week
+- channels_watched
+
+The best Ridge model (alpha=0.01) was selected for the revenue-at-risk calculation.
+
+### 6. Coefficient stability experiment
+
+Coefficient stability was tested using five different 80% samples of the training data, with random_state values 0 to 4.
+
+The standardized coefficient for `hours_watched_per_week` was recorded for Linear Regression and Ridge with alpha=30.
+
+| Model | Coefficient Standard Deviation |
+|---|---:|
+| Linear Regression | 1.9451 |
+| Ridge (alpha=30) | 0.8955 |
+
+Ridge produced a lower coefficient standard deviation, indicating more stable coefficients across the five samples.
+
+This demonstrates how regularization can reduce coefficient sensitivity when predictors are highly correlated.
+
+### 7. Revenue at risk and retention priority
+
+The saved Part B Random Forest churn probabilities were combined with next-cycle recharge predictions from the best Ridge model.
+
+Revenue at risk was calculated as:
+
+`Revenue at Risk = Churn Probability × Predicted Next-Cycle Recharge`
+
+The analysis was performed for the 480 Part B test subscribers. The 15 subscribers with the highest calculated revenue at risk were selected.
+
+Results:
+
+- Top 15 revenue at risk: INR 8,716.53
+- Actually churned subscribers among the top 15: 12
+- Required minimum actually churned subscribers: 9
+
+The acceptance requirement was satisfied.
+
+The results were saved in `outputs/retention_priority.csv` with the required columns:
+
+- subscriber_id
+- churn_probability
+- predicted_next_recharge_inr
+- revenue_at_risk_inr
+- segment_name
+- churned
+
+This ranking is a retrospective illustration because actual churn outcomes from the test set are included. In a live deployment, actual future churn outcomes would not be available when prioritizing subscribers.
+
+
+
 ## Part D — Support Copilot
 
 ## Limitations and Next Steps
