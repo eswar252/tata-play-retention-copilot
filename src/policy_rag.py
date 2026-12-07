@@ -45,7 +45,12 @@ def load_policy_chunks(size=400, overlap=60):
 
 
 if __name__ == "__main__":
+    size = 400
+    overlap = 60
+
     chunks = load_policy_chunks(size=size, overlap=overlap)
+
+    print("Total chunks:", len(chunks))
 
     print("Total policy documents:", len(list(POLICY_DIR.glob("*.txt"))))
     print("Total chunks:", len(chunks))
