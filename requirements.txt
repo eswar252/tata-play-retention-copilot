@@ -17,3 +17,9 @@ scipy==1.18.1
 seaborn==0.13.2
 threadpoolctl==3.8.0
 tzdata==2026.6
+
+requests==2.34.2
+langchain-core==1.9.1
+pydantic==2.14.4
+chromadb==1.5.9
+sentence-transformers==6.3.0

@@ -2,7 +2,79 @@
 
 ## Overview
 
+The Tata Play Subscriber Retention & Support Copilot is an end-to-end
+data analytics and AI project designed to support subscriber retention
+and customer service operations.
+
+The project combines data cleaning, SQL analytics, machine learning,
+customer segmentation, spend prediction, LLM-based ticket classification,
+structured information extraction, retrieval-augmented generation (RAG),
+and personalized retention briefs.
+
+The solution is organized into four parts:
+
+- **Part A – Data Foundation:** Data auditing, cleaning, SQLite database
+  creation and SQL analysis.
+- **Part B – Churn Prediction:** Feature engineering, model training,
+  evaluation, threshold selection and churn probability prediction.
+- **Part C – Segmentation and Revenue at Risk:** KMeans clustering,
+  next-cycle recharge prediction and retention prioritization.
+- **Part D – Support Copilot:** Reliable LLM client, ticket classification,
+  structured extraction, policy retrieval and retention briefs.
+
+The supplied synthetic datasets and offline mock LLM are used to make
+the project reproducible without requiring a paid API.
+
 ## Reproduce
+
+
+
+Run the following commands from the repository root using Python 3.12 and PowerShell.
+
+### 1. Environment setup
+
+1. `python -m venv .venv`
+2. `.\.venv\Scripts\Activate.ps1`
+3. `python -m pip install --upgrade pip`
+4. `pip install -r requirements.txt`
+
+### 2. Generate synthetic data
+
+5. `python generate_data.py`
+
+### 3. Part A — Data foundation
+
+6. `python src/audit_raw.py`
+7. `python src/clean_data.py`
+8. `python src/validate_clean.py`
+9. `python src/create_database.py`
+10. `python src/run_queries.py`
+
+### 4. Part B — Churn prediction
+
+11. `python src/features.py`
+12. `python src/leakage_experiment.py`
+13. `python src/preprocessing.py`
+14. `python src/train_models.py`
+15. `python src/threshold_analysis.py`
+16. `python src/evaluate_models.py`
+17. `python src/save_model.py`
+
+The final model persistence script performs hyperparameter tuning, saves and verifies the selected Random Forest model, and generates test scores.
+
+### 5. Part C — Segmentation and revenue at risk
+
+18. `python src/segment_analysis.py`
+19. `python src/spend_model.py`
+
+### 6. Part D — Support copilot
+
+20. `python src/ticket_classifier.py`
+21. `python src/ticket_extractor.py`
+22. `python -c "from src.policy_rag import build_vector_store, evaluate_retrieval, evaluate_answers; client, collection = build_vector_store(); evaluate_retrieval(collection); evaluate_answers(collection)"`
+23. `python -c "from src.policy_rag import compare_chunk_sizes; compare_chunk_sizes()"`
+24. `python src/copilot.py`
+
 
 ## Part A — Data Foundation
 
@@ -614,4 +686,208 @@ This ranking is a retrospective illustration because actual churn outcomes from 
 
 ## Part D — Support Copilot
 
+### 1. Reliable LLM Client
+
+Created `src/llm_client.py` to provide a reusable chat API client.
+
+The client supports:
+
+- Offline execution using the supplied `mock_llm.py`.
+- Optional live execution using `LLM_MODE=live`.
+- Bearer token authorization and JSON request headers.
+- Model configuration using `openai/gpt-4o-mini`.
+- HTTP error handling for 400, 401 and 404.
+- Exponential backoff retry for HTTP 429, with a maximum of three retries.
+- Detection of responses truncated by the maximum token limit.
+
+The live mode reads the API key from the `OPENROUTER_API_KEY`
+environment variable. No API key is stored in the source code.
+
+**Client verification results**
+
+| Test | Result |
+|---|---|
+| Missing Authorization header | HTTP 401 |
+| Incorrect endpoint URL | HTTP 404 |
+| Maximum token limit | `finish_reason = length` |
+| Question without conversation history | I do not know your name. |
+| Question with previous conversation history | Your name is Asha. |
+| Successful requests | 30 |
+| Recovered rate limits | 3 |
+| Total mock API calls | 33 |
+
+The client successfully recovered from all three simulated rate limits.
+The 30 requests completed successfully using 33 total API calls.
+
+
+### 2. Prompt Design and Few-Shot Classification
+
+Three prompt strategies were evaluated using 146 readable customer tickets. Four tickets containing only `...` were excluded.
+
+| Prompt strategy | Valid labels | Correct predictions | Accuracy |
+|---|---:|---:|---:|
+| Weak prompt | 0/146 | 0/146 | 0.00% |
+| Zero-shot prompt | 146/146 | 123/146 | 84.25% |
+| Few-shot prompt | 146/146 | 142/146 | 97.26% |
+
+The weak prompt did not provide sufficient classification instructions. The zero-shot prompt defined the four permitted categories and required a single-label response. The few-shot prompt added all 13 labeled examples from `few_shot_examples.csv`.
+
+Each experiment recovered 18 simulated rate limits through the retry mechanism.
+
+**Few-shot classification errors**
+
+Four tickets were misclassified:
+
+- T0041: A successful recharge followed by a request to upgrade to Premium was classified as billing instead of plan_change.
+- T0094: Cancellation intent was classified as signal because the ticket also mentioned picture freezing.
+- T0110 and T0136: The classifier interpreted the phrase "I do not want to cancel" as cancellation, although the actual issue was no signal.
+
+These errors demonstrate difficulty handling multiple intents and negation. A production classifier could improve by identifying the customer's primary intent and explicitly handling negated requests.
+
+**Chain-of-thought consideration**
+
+Chain-of-thought prompting is not necessary for this task because classification requires selecting one of only four predefined labels. Additional reasoning tokens would increase cost and latency without a demonstrated improvement over the few-shot results.
+
+
+### 3. Validated Structured Ticket Extraction
+
+A Pydantic `TicketRecord` model was created with the following fields:
+
+- `subscriber_id`: Optional string.
+- `category`: One of billing, signal, plan_change, cancellation, or other.
+- `urgency`: Integer between 1 and 5.
+- `wants_refund`: Boolean.
+
+LangChain's `PydanticOutputParser` was used to validate model responses. Invalid responses were retried up to two times, preserving the original ticket, previous assistant response, and validation error in the conversation.
+
+**Pydantic validation checks**
+
+- String urgency `"3"` was successfully converted to integer `3`.
+- Urgency `9` was rejected with a `less_than_equal` validation error.
+- Category `Billing Issue` was rejected with a `literal_error`.
+
+**Extraction results**
+
+| Result | Count |
+|---|---:|
+| Total tickets processed | 150 |
+| Valid on first attempt | 118 |
+| Valid after one retry | 28 |
+| Sent for manual review | 4 |
+| Total valid records | 146 |
+
+There were 32 first-attempt failures: 16 invalid JSON responses (12 chatty responses and 4 unreadable tickets) and 16 schema errors (6 invalid urgency values and 10 invalid categories).
+
+The client recovered 23 simulated rate limits during the extraction run.
+
+Among the 146 valid records:
+
+- 31 tickets indicated that the customer wanted a refund.
+- 75 records had a null subscriber ID.
+
+The four unreadable tickets (T0018, T0059, T0104 and T0141) were sent for manual review after all three attempts failed. In production, these records should be reviewed by a support agent rather than treated as successfully extracted.
+
+Results were saved in `outputs/ticket_extractions.jsonl`, with one JSON record per input ticket.
+
+
+### 4. Retrieval-Augmented Policy Assistant
+
+Five policy documents were divided into overlapping chunks and stored in an in-memory ChromaDB collection using `all-MiniLM-L6-v2` embeddings and cosine distance.
+
+The selected chunk configuration was 400 characters with 60 characters of overlap, producing 13 chunks.
+
+**Retrieval evaluation**
+
+The evaluation used 16 questions: 12 answerable from the policy documents and 4 unanswerable questions.
+
+| Metric | Result |
+|---|---:|
+| Answerable questions retrieved correctly at top 1 | 12/12 |
+| Answerable questions retrieved correctly at top 3 | 12/12 |
+| Mean answerable top-1 similarity | 0.514 |
+| Answerable similarity range | 0.334–0.637 |
+| Keyword baseline top-1 accuracy | 9/12 |
+
+Semantic retrieval performed better than keyword matching because it recognizes related meanings even when customers use different wording from the policy documents.
+
+Among the unanswerable questions, international roaming had the highest top-1 similarity (0.304). The policies mention mobile apps but do not contain information about international roaming availability.
+
+**Grounded answering and confidence threshold**
+
+A similarity threshold of 0.32 was selected between the lowest answerable score (0.334) and highest unanswerable score (0.304).
+
+The grounded assistant answered all 12 supported questions using retrieved policy context and returned the exact fallback response for all 4 unsupported questions:
+
+`I don't have enough information to answer that.`
+
+The ungrounded baseline returned the same unsupported statement about a 3-working-day process and INR 500 for all 16 questions, demonstrating the risk of answering without policy context.
+
+**Chunk-size comparison**
+
+| Metric | 400/60 | 200/30 |
+|---|---:|---:|
+| Number of chunks | 13 | 25 |
+| Correct policy retrieved in top 3 | 12/12 | 12/12 |
+| Grounded answers containing expected facts | 12/12 | 8/12 |
+
+The 400/60 configuration was selected because it retained more surrounding policy context and produced more accurate answers. Smaller chunks sometimes separated related information, reducing answer completeness.
+
+Results were saved in `outputs/rag_eval.csv`.
+
+### 5. Retention Copilot
+
+The retention copilot generates personalized, policy-grounded retention briefs for the 15 highest-priority subscribers.
+
+**Implementation**
+
+1. Retrieved subscriber tenure and six-month failed recharge counts from SQLite using SQL.
+2. Verified these values against the shared Part B feature-building function.
+3. Loaded the saved Random Forest pipeline and re-scored each subscriber. All 15 probabilities matched the saved priority probabilities to four decimal places.
+4. Assigned risk bands using these thresholds: High >= 0.40, Medium >= 0.20 and Low < 0.20.
+5. Retrieved subscriber segments from `outputs/segments.csv`.
+6. Retrieved the top three policy chunks using subscriber-specific retention queries.
+7. Generated structured JSON briefs and validated them using Pydantic, including subscriber ID, risk band and policy source consistency checks.
+8. Saved the results in `outputs/retention_briefs.jsonl`.
+
+**Results**
+
+| Metric | Result |
+|---|---:|
+| Subscribers processed | 15 |
+| Valid briefs | 15 |
+| Manual review cases | 0 |
+| High-risk subscribers | 14 |
+| Medium-risk subscribers | 1 |
+| Low-risk subscribers | 0 |
+| Correct policy source | 15/15 |
+
+**Recommended action distribution**
+
+| Recommended action | Count |
+|---|---:|
+| Auto-renew setup call and 7-day grace extension | 4 |
+| 15% loyalty discount on next three recharges | 4 |
+| Free add-on pack for 2 months | 6 |
+| No retention offer; continue monitoring | 1 |
+
+All 15 briefs cited `retention_offers_policy.txt` and passed validation on the first attempt.
+
 ## Limitations and Next Steps
+
+**Limitations**
+
+1. **Synthetic dataset:** The subscriber, recharge and support-ticket data are synthetic. Real customer behaviour, operational complexity and production data quality may differ.
+2. **Single prediction window:** Churn features use a fixed six-month period ending 31 March 2026. Model performance may change with different seasons, customer behaviour and future data.
+3. **Offline mock LLM:** The support copilot was evaluated using the supplied deterministic `mock_llm.py`. Live LLM responses may vary and require additional monitoring, security and cost controls.
+4. **Retrospective retention ranking:** The top-15 retention priority analysis uses the Part B test-set subscribers and their actual churn labels for retrospective evaluation. A live system must rank subscribers without access to future outcomes.
+5. **Retrieval confidence margin:** The lowest answerable similarity and highest unanswerable similarity are close. The 0.32 threshold was evaluated on a small set of 16 questions and needs broader testing.
+6. **Limited policy coverage:** The copilot can only provide recommendations supported by the five supplied policy documents. Missing or outdated policies can lead to fallback responses or require human review.
+
+**Next Steps**
+
+- Evaluate the churn model on a later, independently collected time period.
+- Monitor precision, recall, business cost and model drift after deployment.
+- Expand the policy evaluation set with more realistic customer questions and edge cases.
+- Test live LLM responses with controlled access, privacy safeguards and response-quality monitoring.
+- Add human approval and feedback workflows for retention offers and unsupported policy questions.
+- Reassess risk thresholds and retention strategies using measured business outcomes.
